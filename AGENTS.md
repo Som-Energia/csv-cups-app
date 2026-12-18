@@ -103,6 +103,13 @@ docker compose up --scale worker=3
 
 NO creis `worker2`, `worker3`, etc. Es pitjor manteniment per no guanyar res.
 
+Publicacio manual a Harbor amb `docker_build.sh`:
+
+- `./docker_build.sh testing N`: exigeix Git net (inclosos untracked), construeix una vegada i publica `pr-N-SHA` i despres `testing`; no modifica APP_VERSION ni publica latest. Inclou label OCI de revisio.
+- `./docker_build.sh release X.Y.Z`: actualitza versio a settings/README i publica versio i despres `latest`. Els canvis locals de versio es conserven si falla. Ja no hi ha mode interactiu implicit.
+- Requereix Docker, Git, Python 3 i login previ a `harbor.somenergia.coop` amb permis a `erp`. No executar publicacions en verificacions automatitzades: `tests/test_docker_build.py` usa CLIs simulades.
+- Harbor ha de permetre moure els alias; immutabilitat dels tags de revisio/versio es configura al registre, no la garanteix l'script. Portainer necessita re-pull i redesplegament; no es desplega automaticament.
+
 ## Formats de dades suportats
 
 Hi ha tres formats d'importacio:
