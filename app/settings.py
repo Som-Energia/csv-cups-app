@@ -5,6 +5,9 @@ from pathlib import Path
 class Settings:
     def __init__(self):
         self.base_dir = Path(__file__).resolve().parent.parent
+        self.app_env = os.getenv("APP_ENV", "production")
+        if self.app_env not in ("production", "testing"):
+            raise ValueError("APP_ENV must be production or testing")
         self.app_version = os.getenv("APP_VERSION", "1.0.4")
         self.upload_dir = Path(os.getenv("UPLOAD_DIR", self.base_dir / "storage" / "uploads"))
         self.upload_dir.mkdir(parents=True, exist_ok=True)

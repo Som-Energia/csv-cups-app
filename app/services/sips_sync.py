@@ -46,6 +46,14 @@ def source_key(config):
     return json.dumps([config.sips_api_url, config.sips_procedure_id, config.sips_nif_empresa])
 
 
+def filename_allowed(filename, config):
+    if config.app_env == "production":
+        return True
+    name = Path(filename.replace("\\", "/")).stem.lower()
+    tokens = re.split(r"[_\W]+", name)
+    return bool({"balear", "baleares"}.intersection(tokens))
+
+
 def filename_month(filename):
     """Read the data month, never the date CNMC made an old file available."""
     name = Path(filename.replace("\\", "/")).name
@@ -208,7 +216,12 @@ def dispatch_jobs(jobs):
 
 def sync_locked(db, client, config):
     source = source_key(config)
-    remotes = {item.remote_id: item for item in client.list_files()}
+    files = client.list_files()
+    remotes = {item.remote_id: item for item in files if filename_allowed(item.filename, config)}
+    logger.info("SIPS environment=%s: %s files allowed; %s excluded",
+                config.app_env, len(remotes), len(files) - len(remotes))
+    if config.app_env == "testing" and not remotes:
+        logger.warning("SIPS testing: no files identified as Balears; no new downloads admitted")
     after_month, newest = select_new_months(db, source, remotes, config)
     # Finish any already-dispatched snapshot first, even if an older publication
     # appeared since the last poll. Otherwise its workers could overlap ours.
@@ -250,6 +263,11 @@ def sync_locked(db, client, config):
                     receipt.error_message = None
                 db.commit()
                 return receipt.status
+            if not filename_allowed(receipt.filename, config):
+                receipt.status = "skipped"
+                receipt.error_message = "Excluded by APP_ENV=testing territorial filter; no import dispatched"
+                db.commit()
+                continue
             month = filename_month(receipt.filename)
             admitted = receipt.status in ("selected", "download_failed")
             # Also discard the historical backlog created by older releases, but

@@ -58,6 +58,7 @@ Molta gent toca nomes l'API i s'oblida del worker. Aixo trenca produccio.
 
 Variables suportades:
 
+- `APP_ENV` (`production` per defecte o `testing`; qualsevol altre valor falla a startup)
 - `APP_VERSION`
 - `DATABASE_URL`
 - `REDIS_URL`
@@ -101,6 +102,13 @@ docker compose up --scale worker=3
 ```
 
 NO creis `worker2`, `worker3`, etc. Es pitjor manteniment per no guanyar res.
+
+Publicacio manual a Harbor amb `docker_build.sh`:
+
+- `./docker_build.sh testing N`: exigeix Git net (inclosos untracked), construeix una vegada i publica `pr-N-SHA` i despres `testing`; no modifica APP_VERSION ni publica latest. Inclou label OCI de revisio.
+- `./docker_build.sh release X.Y.Z`: actualitza versio a settings/README i publica versio i despres `latest`. Els canvis locals de versio es conserven si falla. Ja no hi ha mode interactiu implicit.
+- Requereix Docker, Git, Python 3 i login previ a `harbor.somenergia.coop` amb permis a `erp`. No executar publicacions en verificacions automatitzades: `tests/test_docker_build.py` usa CLIs simulades.
+- Harbor ha de permetre moure els alias; immutabilitat dels tags de revisio/versio es configura al registre, no la garanteix l'script. Portainer necessita re-pull i redesplegament; no es desplega automaticament.
 
 ## Formats de dades suportats
 
@@ -220,6 +228,7 @@ Si el canvi afecta imports:
 
 ## Invariants del sincronitzador SIPS
 
+- `APP_ENV=testing`: nomes noms amb token `balear` o `baleares` (case-insensitive, no directoris), abans de calcular el mes disponible i descarregar. Noms desconeguts/ZIP generals exclosos; no filtre per files ni fallback a descarrega completa. Produccio i pujades manuals sense canvis. Pendents exclosos sense jobs passen a skipped, fonts conservades; jobs existents no es cancel·len. Skipped no es readmet automaticament en canviar entorn. BD/cua/volum de testing han de ser separats: APP_ENV no ailla dades ni canvia API/credencials. Imports manuals continuen determinant el mes de tall.
 - OAuth2 client_credentials; no OAuth1 (retirat 13/10/2026). Cal alta CNMC previa.
 - User-Agent explicit csv-cups-app/<versio> (CNMC SIPS client) a tota la sessio: nginx CNMC retorna 403 HTML amb python-requests per defecte abans de validar OAuth2 (reproduit amb credencials ficticies; amb UA propi respon 401 invalid_client). No atribuir automaticament un 403 a permisos/credencials ni exposar el cos cru de les respostes.
 - Descarrega anonima amb l'URL retornat, nomes HTTPS del mateix origen, sense redirects. Mai logs de secrets, tokens o URLs de descarrega.

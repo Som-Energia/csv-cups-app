@@ -152,6 +152,7 @@ La consulta s'executa en arrencar i després de cada `SIPS_POLL_SECONDS` (una ho
 
 | Variable | Default | Ús |
 | --- | --- | --- |
+| `APP_ENV` | `production` | Entorn: `production` o `testing`; testing limita les descàrregues SIPS a Balears |
 | `SIPS_API_URL` | `https://api.cnmc.gob.es` | Origen HTTPS; preproducció: `https://apipre.cnmc.gob.es` |
 | `SIPS_CONSUMER_KEY` | buit | Clau OAuth2 autoritzada |
 | `SIPS_CONSUMER_SECRET` | buit | Secret OAuth2; no guardar a Git |
@@ -167,6 +168,19 @@ La consulta s'executa en arrencar i després de cada `SIPS_POLL_SECONDS` (una ho
 En producció, és preferible muntar el secret com a fitxer de només lectura (`SIPS_CONSUMER_SECRET_FILE=/run/secrets/cnmc_secret`) mitjançant Docker secrets o Kubernetes Secret; la configuració Compose base no munta aquest fitxer per tu. Només `sips-sync` necessita credencials CNMC. Comparteix **el mateix `DATABASE_URL`, `REDIS_URL` i `UPLOAD_DIR`** entre `app`, `worker` i `sips-sync`, amb permisos de lectura/escriptura adequats (fitxers nous 0600, directoris SIPS 0700; mateix UID o ACL explícita). No exposis l'aplicació sense control d'accés: tracta dades confidencials i l'API actual no incorpora autenticació.
 
 Sense Docker, exporta les variables i executa `python sips_sync.py` com a servei supervisat. També es pot fer una passada des de cron amb `python sips_sync.py --once` (codi de sortida 1 si falla; `importing` vol dir que els workers encara treballen). No cal cap scheduler RQ addicional. En Kubernetes utilitza la mateixa imatge amb `python sips_sync.py`, o un CronJob amb `--once`, sempre amb el volum compartit.
+
+### Testing només amb Balears
+
+Configura `APP_ENV=testing` al `.env` del desplegament de proves, o exporta-la si executes Python directament. Compose la transmet a `app`, `worker` i `sips-sync`. Sense aquesta variable es manté `production`; altres valors provoquen un error d'arrencada.
+
+- En testing només s'admeten fitxers amb el token `balear` o `baleares` al nom, sense distingir majúscules i separat per guions, guions baixos o altres signes. Exemple: `202610_SIPS2_PS_ELECTRICIDAD_balear.zip`. No s'utilitzen els noms dels directoris.
+- El filtre s'aplica abans de calcular el mes disponible i abans de descarregar o crear jobs. Els noms desconeguts, inclosos ZIP generals que només identifiquin Balears dins dels membres, s'exclouen: no es descarrega tot com a alternativa. Confirma la nomenclatura amb els fitxers reals oferts per CNMC.
+- Els pendents exclosos sense jobs passen a `skipped`, encara que fossin `selected` o `download_failed`. Les fonts locals es conserven. Els jobs ja creats continuen; atura i revisa la cua abans de canviar l'entorn d'una instal·lació existent. Els registres `skipped` no es readmeten automàticament en tornar a producció.
+- Producció conserva els filtres actuals de tipus i mes. Les pujades manuals no tenen cap restricció territorial nova. El filtre selecciona fitxers pel nom, no verifica la província de cada fila.
+
+Utilitza BD, Redis/cua i emmagatzematge **separats dels de producció**. `APP_ENV` no aïlla recursos, no elimina dades prèvies i no canvia `SIPS_API_URL` ni les credencials. Els imports manuals completats continuen participant en el càlcul del mes de tall. Les dades reals de Balears també són confidencials.
+
+Els logs indiquen `SIPS environment=testing`, el nombre de fitxers admesos i exclosos, i un avís si no hi ha cap fitxer identificat com a Balears.
 
 ### Només mesos nous, no l'històric
 
@@ -262,6 +276,58 @@ python worker.py
 ```
 
 ## Desplegament a Harbor / Kubernetes
+
+### Publicar una imatge
+
+L'script `docker_build.sh` publica a `harbor.somenergia.coop/erp/csv-cups-app`.
+Cal Docker, Git, Python 3 i una sessio `docker login harbor.somenergia.coop` amb
+permis de publicacio al projecte `erp`. No passis secrets com a arguments de l'script.
+
+```bash
+# PR 42: publica pr-42-<SHA de 12 caracters> i actualitza testing
+./docker_build.sh testing 42
+
+# Release estable: actualitza APP_VERSION al codi i al README
+./docker_build.sh release 1.0.5
+```
+
+| Mode | Tags a Harbor | Canvia la versio del projecte? |
+| --- | --- | --- |
+| `testing N` | `pr-N-SHA` i `testing` | No |
+| `release X.Y.Z` | `X.Y.Z` i `latest` | Si |
+
+El mode `testing` exigeix l'arbre Git net, inclosos fitxers no seguits i canvis
+preparats per commit. Fes commit dels canvis que vols provar abans de publicar;
+no incloguis secrets ni fitxers aliens nomes per passar aquesta comprovacio.
+El SHA complet queda a la metadada `org.opencontainers.image.revision`.
+La versio mostrada per l'app no canvia en aquest mode: identifica la build pel tag,
+el digest o la metadada de revisio, no pel footer.
+
+Es construeix una sola imatge directament amb el Dockerfile del projecte, sense
+dependre del nom local de Compose. Primer es publica el tag de revisio/versio i,
+si te exit, es publica l'alias `testing` o `latest` amb la mateixa imatge.
+Els digests apareixen a la sortida de `docker push`. El mode `release` conserva
+l'actualitzacio local de versio: revisa i incorpora aquests canvis al flux de
+release; si falla la construccio o la publicacio, els canvis locals no es desfan.
+
+A Harbor, `testing` i `latest` han de permetre sobreescriptura. Recomanem protegir
+els tags de revisio i versio amb regles d'immutabilitat; el nom amb SHA per si sol
+no impedeix sobreescriure una imatge. L'script no configura politiques de Harbor
+ni crea tags Git.
+
+### Actualitzar Portainer de testing
+
+El stack pot mantenir `image: harbor.somenergia.coop/erp/csv-cups-app:testing`
+per a `app`, `worker` i `sips-sync`. Despres de publicar, cal tornar a descarregar
+la imatge i redesplegar els serveis des de Portainer; reiniciar-los no garanteix
+que s'actualitzi la imatge. L'script no redesplega ni modifica `APP_ENV` o l'API CNMC.
+Coordina l'actualitzacio amb els imports actius abans de recrear workers.
+
+L'ultima publicacio correcta a `testing` determina la imatge disponible per al
+seguent desplegament, encara que sigui d'un altre PR. Per tornar enrere pots
+seleccionar un tag de revisio conservat; aixo no reverteix migracions ni dades.
+
+### Processos i recursos
 
 La imatge actual ja serveix tant per `app` com per `worker`.
 

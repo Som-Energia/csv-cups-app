@@ -3,28 +3,56 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-DEFAULT_VERSION="$(python3 - <<'PY' "$SCRIPT_DIR/app/settings.py"
-import re
-import sys
-from pathlib import Path
+IMAGE="harbor.somenergia.coop/erp/csv-cups-app"
 
-content = Path(sys.argv[1]).read_text()
-match = re.search(r'app_version = os\.getenv\("APP_VERSION", "([^"]+)"\)', content)
-if not match:
-    raise SystemExit("Could not detect current APP_VERSION default")
-print(match.group(1))
-PY
-)"
+usage() {
+    echo "Usage: $0 testing <PR-number> | release <X.Y.Z>"
+}
 
-read -r -p "Version [$DEFAULT_VERSION]: " VERSION
-VERSION="${VERSION:-$DEFAULT_VERSION}"
-
-if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    echo "Invalid version '$VERSION'. Expected format: X.Y.Z" >&2
+if [[ "${1:-}" == "--help" && $# -eq 1 ]]; then
+    usage
+    exit 0
+fi
+if [[ $# -ne 2 ]]; then
+    usage >&2
     exit 1
 fi
 
-python3 - <<'PY' "$SCRIPT_DIR" "$VERSION"
+MODE="$1"
+VALUE="$2"
+BUILD_ARGS=()
+case "$MODE" in
+testing)
+    if [[ ! "$VALUE" =~ ^[1-9][0-9]*$ ]]; then
+        echo "Invalid PR number '$VALUE'. Expected a positive integer." >&2
+        exit 1
+    fi
+    WORKTREE_STATUS="$(git -C "$SCRIPT_DIR" status --porcelain --untracked-files=normal)"
+    if [[ -n "$WORKTREE_STATUS" ]]; then
+        echo "Testing publication requires a clean working tree, including untracked files. Commit the intended changes first." >&2
+        exit 1
+    fi
+    REVISION="$(git -C "$SCRIPT_DIR" rev-parse HEAD)"
+    TAG="pr-${VALUE}-$(git -C "$SCRIPT_DIR" rev-parse --short=12 HEAD)"
+    ALIAS="testing"
+    BUILD_ARGS+=(--label "org.opencontainers.image.revision=$REVISION")
+    ;;
+release)
+    if [[ ! "$VALUE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        echo "Invalid version '$VALUE'. Expected format: X.Y.Z" >&2
+        exit 1
+    fi
+    TAG="$VALUE"
+    ALIAS="latest"
+    ;;
+*)
+    usage >&2
+    exit 1
+    ;;
+esac
+
+if [[ "$MODE" == "release" ]]; then
+    python3 - <<'PY' "$SCRIPT_DIR" "$VALUE"
 import re
 import sys
 from pathlib import Path
@@ -50,9 +78,11 @@ for path, (pattern, replacement) in targets.items():
         raise SystemExit(f"Could not update version in {path}")
     path.write_text(updated)
 PY
+fi
 
-docker compose build
-docker tag csv-cups-app-app:latest harbor.somenergia.coop/erp/csv-cups-app:latest
-docker tag csv-cups-app-app:latest "harbor.somenergia.coop/erp/csv-cups-app:${VERSION}"
-docker push harbor.somenergia.coop/erp/csv-cups-app:latest
-docker push "harbor.somenergia.coop/erp/csv-cups-app:${VERSION}"
+docker build "${BUILD_ARGS[@]}" --tag "$IMAGE:$TAG" "$SCRIPT_DIR"
+docker push "$IMAGE:$TAG"
+# Move the environment alias only after its revision/version has been published.
+docker tag "$IMAGE:$TAG" "$IMAGE:$ALIAS"
+docker push "$IMAGE:$ALIAS"
+echo "Published $IMAGE:$TAG and $IMAGE:$ALIAS (digests shown in Docker push output)."
