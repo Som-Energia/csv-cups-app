@@ -152,6 +152,7 @@ La consulta s'executa en arrencar i després de cada `SIPS_POLL_SECONDS` (una ho
 
 | Variable | Default | Ús |
 | --- | --- | --- |
+| `APP_ENV` | `production` | Entorn: `production` o `testing`; testing limita les descàrregues SIPS a Balears |
 | `SIPS_API_URL` | `https://api.cnmc.gob.es` | Origen HTTPS; preproducció: `https://apipre.cnmc.gob.es` |
 | `SIPS_CONSUMER_KEY` | buit | Clau OAuth2 autoritzada |
 | `SIPS_CONSUMER_SECRET` | buit | Secret OAuth2; no guardar a Git |
@@ -167,6 +168,19 @@ La consulta s'executa en arrencar i després de cada `SIPS_POLL_SECONDS` (una ho
 En producció, és preferible muntar el secret com a fitxer de només lectura (`SIPS_CONSUMER_SECRET_FILE=/run/secrets/cnmc_secret`) mitjançant Docker secrets o Kubernetes Secret; la configuració Compose base no munta aquest fitxer per tu. Només `sips-sync` necessita credencials CNMC. Comparteix **el mateix `DATABASE_URL`, `REDIS_URL` i `UPLOAD_DIR`** entre `app`, `worker` i `sips-sync`, amb permisos de lectura/escriptura adequats (fitxers nous 0600, directoris SIPS 0700; mateix UID o ACL explícita). No exposis l'aplicació sense control d'accés: tracta dades confidencials i l'API actual no incorpora autenticació.
 
 Sense Docker, exporta les variables i executa `python sips_sync.py` com a servei supervisat. També es pot fer una passada des de cron amb `python sips_sync.py --once` (codi de sortida 1 si falla; `importing` vol dir que els workers encara treballen). No cal cap scheduler RQ addicional. En Kubernetes utilitza la mateixa imatge amb `python sips_sync.py`, o un CronJob amb `--once`, sempre amb el volum compartit.
+
+### Testing només amb Balears
+
+Configura `APP_ENV=testing` al `.env` del desplegament de proves, o exporta-la si executes Python directament. Compose la transmet a `app`, `worker` i `sips-sync`. Sense aquesta variable es manté `production`; altres valors provoquen un error d'arrencada.
+
+- En testing només s'admeten fitxers amb el token `balear` o `baleares` al nom, sense distingir majúscules i separat per guions, guions baixos o altres signes. Exemple: `202610_SIPS2_PS_ELECTRICIDAD_balear.zip`. No s'utilitzen els noms dels directoris.
+- El filtre s'aplica abans de calcular el mes disponible i abans de descarregar o crear jobs. Els noms desconeguts, inclosos ZIP generals que només identifiquin Balears dins dels membres, s'exclouen: no es descarrega tot com a alternativa. Confirma la nomenclatura amb els fitxers reals oferts per CNMC.
+- Els pendents exclosos sense jobs passen a `skipped`, encara que fossin `selected` o `download_failed`. Les fonts locals es conserven. Els jobs ja creats continuen; atura i revisa la cua abans de canviar l'entorn d'una instal·lació existent. Els registres `skipped` no es readmeten automàticament en tornar a producció.
+- Producció conserva els filtres actuals de tipus i mes. Les pujades manuals no tenen cap restricció territorial nova. El filtre selecciona fitxers pel nom, no verifica la província de cada fila.
+
+Utilitza BD, Redis/cua i emmagatzematge **separats dels de producció**. `APP_ENV` no aïlla recursos, no elimina dades prèvies i no canvia `SIPS_API_URL` ni les credencials. Els imports manuals completats continuen participant en el càlcul del mes de tall. Les dades reals de Balears també són confidencials.
+
+Els logs indiquen `SIPS environment=testing`, el nombre de fitxers admesos i exclosos, i un avís si no hi ha cap fitxer identificat com a Balears.
 
 ### Només mesos nous, no l'històric
 

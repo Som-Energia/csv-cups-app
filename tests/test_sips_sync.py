@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import tempfile
 import unittest
 from datetime import datetime
@@ -15,14 +16,15 @@ from sqlalchemy.orm import sessionmaker
 
 from app.constants import CONSUMPTION_CSV_HEADERS, PS_CSV_HEADERS
 from app.database import Base
-from app.settings import settings
+from app.settings import Settings, settings
 from app.models import ImportJob, SipsFile
 from app.services.sips_client import SipsClient, SipsError, parse_remote_file
-from app.services.sips_sync import prepare_jobs, source_key, sync_locked, validate_config
+from app.services.sips_sync import filename_allowed, prepare_jobs, source_key, sync_locked, validate_config
 
 
 def config(directory):
     cfg = copy(settings)
+    cfg.app_env = "production"
     cfg.sips_api_url = "https://api.cnmc.gob.es"
     cfg.sips_consumer_key = "key"
     cfg.sips_consumer_secret = "secret"
@@ -53,6 +55,32 @@ def response(status=200, payload=None, body=b"abc"):
     result.__enter__ = Mock(return_value=result)
     result.__exit__ = Mock(return_value=False)
     return result
+
+
+class SipsEnvironmentTests(unittest.TestCase):
+    def test_environment_defaults_and_validation(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict("os.environ", {"UPLOAD_DIR": directory}):
+            os.environ.pop("APP_ENV", None)
+            self.assertEqual(Settings().app_env, "production")
+            for value in ("production", "testing"):
+                with patch.dict("os.environ", {"APP_ENV": value}):
+                    self.assertEqual(Settings().app_env, value)
+            for value in ("", "test", "prod", "TESTING"):
+                with patch.dict("os.environ", {"APP_ENV": value}):
+                    with self.assertRaisesRegex(ValueError, "APP_ENV"):
+                        Settings()
+
+    def test_testing_requires_exact_balears_filename_token(self):
+        cfg = copy(settings)
+        cfg.app_env = "testing"
+        for name in ("202610_PS_balear.zip", "202610-CONSUMOS-BALEARES.csv", "folder/202610_balear.zip"):
+            self.assertTrue(filename_allowed(name, cfg), name)
+        for name in ("202610_peninsular.zip", "202610_canarias.zip", "202610_PS.zip",
+                     "202610_no-balearesdata.zip", "balear/202610_PS.zip"):
+            self.assertFalse(filename_allowed(name, cfg), name)
+            cfg.app_env = "production"
+            self.assertTrue(filename_allowed(name, cfg), name)
+            cfg.app_env = "testing"
 
 
 class SipsClientTests(unittest.TestCase):
@@ -224,6 +252,74 @@ class SipsInboxTests(unittest.TestCase):
         self.client.download.side_effect = self.download
         self.assertEqual(sync_locked(self.db, self.client, self.cfg), "importing")
         self.assertEqual(self.db.query(SipsFile).count(), 1)
+
+    def test_testing_filters_before_month_selection_and_retries_download(self):
+        self.cfg.app_env = "testing"
+        self.client.list_files.return_value = [
+            parse_remote_file(metadata(uuid="balears", nombre="202610_PS_balear.zip")),
+            parse_remote_file(metadata(uuid="mainland", nombre="202611_PS_peninsular.zip")),
+            parse_remote_file(metadata(uuid="unknown", nombre="202612_PS.zip")),
+        ]
+        self.client.download.side_effect = SipsError("offline")
+        self.assertEqual(sync_locked(self.db, self.client, self.cfg), "failed")
+        self.assertEqual(self.db.query(SipsFile).one().remote_id, "balears")
+        self.client.download.side_effect = self.download
+        self.assertEqual(sync_locked(self.db, self.client, self.cfg), "importing")
+        self.assertEqual(self.client.download.call_args.args[0].remote_id, "balears")
+        self.assertEqual(self.db.query(ImportJob).count(), 2)
+
+    def test_testing_without_balears_does_not_download_or_admit_files(self):
+        self.cfg.app_env = "testing"
+        self.assertEqual(sync_locked(self.db, self.client, self.cfg), "idle")
+        self.client.download.assert_not_called()
+        self.enqueue.assert_not_called()
+        self.assertEqual(self.db.query(SipsFile).count(), 0)
+
+    def test_testing_skips_existing_excluded_receipts_without_jobs(self):
+        self.cfg.app_env = "testing"
+        self.client.list_files.return_value = [parse_remote_file(metadata(uuid="selected"))]
+        for status in ("selected", "download_failed", "pending"):
+            remote = parse_remote_file(metadata(uuid=status))
+            self.db.add(SipsFile(source=source_key(self.cfg), remote_id=remote.remote_id,
+                                filename=remote.filename, md5=remote.md5, total_bytes=remote.size,
+                                available_at=remote.available_at, status=status))
+        self.db.commit()
+        directory = self.cfg.upload_dir / "sips"
+        directory.mkdir()
+        receipt = self.db.query(SipsFile).first()
+        source = directory / f"{receipt.id}.zip"
+        source.write_bytes(b"retained for review")
+        self.assertEqual(sync_locked(self.db, self.client, self.cfg), "idle")
+        self.assertTrue(all(row.status == "skipped" for row in self.db.query(SipsFile).all()))
+        self.assertEqual(source.read_bytes(), b"retained for review")
+        self.client.download.assert_not_called()
+        self.assertEqual(self.db.query(ImportJob).count(), 0)
+        self.cfg.app_env = "production"
+        self.assertEqual(sync_locked(self.db, self.client, self.cfg), "idle")
+        self.client.download.assert_not_called()
+
+    def test_testing_keeps_manual_import_month_as_lower_bound(self):
+        self.cfg.app_env = "testing"
+        self.db.add(ImportJob(filename="202611_PS_peninsular.csv", stored_path="/manual.csv",
+                              status="completed", error_rows=0))
+        self.db.commit()
+        self.client.list_files.return_value = [parse_remote_file(metadata(nombre="202610_PS_balear.zip"))]
+        self.assertEqual(sync_locked(self.db, self.client, self.cfg), "idle")
+        self.client.download.assert_not_called()
+        self.assertEqual(self.db.query(SipsFile).count(), 0)
+
+    def test_switching_to_testing_does_not_cancel_existing_jobs(self):
+        self.assertEqual(sync_locked(self.db, self.client, self.cfg), "importing")
+        self.cfg.app_env = "testing"
+        self.assertEqual(sync_locked(self.db, self.client, self.cfg), "importing")
+        self.assertEqual(self.db.query(ImportJob).count(), 2)
+        self.assertTrue(all(job.status == "queued" for job in self.db.query(ImportJob).all()))
+        self.client.download.assert_called_once()
+        for job in self.db.query(ImportJob).all():
+            job.status = "completed"
+        self.db.commit()
+        self.assertEqual(sync_locked(self.db, self.client, self.cfg), "idle")
+        self.assertEqual(self.db.query(SipsFile).one().status, "completed")
 
     def test_enqueue_failure_recovers_without_duplicate_jobs_or_download(self):
         self.enqueue.side_effect = RuntimeError("redis://secret")

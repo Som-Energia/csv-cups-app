@@ -1,6 +1,7 @@
 x-app-common: &app-common
   build: .
   environment: &app-environment
+    APP_ENV: ${APP_ENV:-production}
     DATABASE_URL: postgresql+psycopg2://csvapp:csvapp@postgres:5432/csvapp
     REDIS_URL: redis://redis:6379/0
     UPLOAD_DIR: /app/storage/uploads

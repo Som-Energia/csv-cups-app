@@ -58,6 +58,7 @@ Molta gent toca nomes l'API i s'oblida del worker. Aixo trenca produccio.
 
 Variables suportades:
 
+- `APP_ENV` (`production` per defecte o `testing`; qualsevol altre valor falla a startup)
 - `APP_VERSION`
 - `DATABASE_URL`
 - `REDIS_URL`
@@ -220,6 +221,7 @@ Si el canvi afecta imports:
 
 ## Invariants del sincronitzador SIPS
 
+- `APP_ENV=testing`: nomes noms amb token `balear` o `baleares` (case-insensitive, no directoris), abans de calcular el mes disponible i descarregar. Noms desconeguts/ZIP generals exclosos; no filtre per files ni fallback a descarrega completa. Produccio i pujades manuals sense canvis. Pendents exclosos sense jobs passen a skipped, fonts conservades; jobs existents no es cancel·len. Skipped no es readmet automaticament en canviar entorn. BD/cua/volum de testing han de ser separats: APP_ENV no ailla dades ni canvia API/credencials. Imports manuals continuen determinant el mes de tall.
 - OAuth2 client_credentials; no OAuth1 (retirat 13/10/2026). Cal alta CNMC previa.
 - User-Agent explicit csv-cups-app/<versio> (CNMC SIPS client) a tota la sessio: nginx CNMC retorna 403 HTML amb python-requests per defecte abans de validar OAuth2 (reproduit amb credencials ficticies; amb UA propi respon 401 invalid_client). No atribuir automaticament un 403 a permisos/credencials ni exposar el cos cru de les respostes.
 - Descarrega anonima amb l'URL retornat, nomes HTTPS del mateix origen, sense redirects. Mai logs de secrets, tokens o URLs de descarrega.
